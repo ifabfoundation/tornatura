@@ -58,6 +58,49 @@ function formatDataEstesa(reportDate: string) {
   });
 }
 
+/**
+ * Etichetta AI, link alla fonte ed esito dei controlli, sopra il testo del report.
+ * Il report lo scrive un modello linguistico: chi lo legge deve saperlo, poterlo confrontare
+ * col bollettino ufficiale e sapere se i controlli lo hanno verificato (revisione JIPM, 12/2026).
+ */
+const ESITI: Record<string, { classe: string; testo: string }> = {
+  verificato: {
+    classe: "alert-success",
+    testo: "Verificato: il report è stato confrontato con il bollettino e non sono emerse differenze.",
+  },
+  con_avvisi: {
+    classe: "alert-warning",
+    testo:
+      "Verificato con avvisi: alcuni elementi non corrispondono esattamente al bollettino. Per le decisioni controlla il bollettino ufficiale.",
+  },
+  non_verificato: {
+    classe: "alert-danger",
+    testo:
+      "Questo report non è stato verificato. Consulta il bollettino ufficiale prima di prendere decisioni.",
+  },
+};
+
+function AvvisoReport({ report }: { report: BollettinoResponse | null }) {
+  if (!report?.content) {
+    return null;
+  }
+  const esito = report.verification?.stato ? ESITI[report.verification.stato] : undefined;
+  return (
+    <Fragment>
+      <div className="d-flex flex-wrap align-items-center gap-2 mb-3 font-s-label">
+        <span className="badge text-bg-secondary">Generato con intelligenza artificiale</span>
+        <span>Riassunto del bollettino fitosanitario regionale, scritto da un modello linguistico.</span>
+        {report.source_url && (
+          <a href={report.source_url} target="_blank" rel="noopener noreferrer">
+            Apri il bollettino ufficiale
+          </a>
+        )}
+      </div>
+      {esito && <div className={`alert ${esito.classe} py-2`}>{esito.testo}</div>}
+    </Fragment>
+  );
+}
+
 function formatHarvestName(harvest?: string) {
   if (!harvest) {
     return "Coltura";
@@ -252,6 +295,7 @@ export function FieldModelBollettini() {
               </section>
 
               <section className="soft bg-white">
+                <AvvisoReport report={report} />
                 <div id="model-markdown">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>
                     {report?.content ?? "Nessun contenuto disponibile per questo bollettino."}
