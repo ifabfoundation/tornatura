@@ -97,7 +97,7 @@ Prima di toccare regole, dizionario o docling: `python -m bollettini.modules.fen
 ## Dipendenze (Pants)
 Dichiarate in `3rdparty/python/bollettini-requirements.txt` (resolve `bollettini`, lockfile
 `bollettini.lock`). Principali: `docling`, `openai`, `markdown`, `requests`, `fastapi`, `uvicorn`,
-`geopandas`, `shapely`, `APScheduler`, `python-dotenv`. **Rimossi** `chromadb` e `sentence-transformers`.
+`geopandas`, `shapely`, `APScheduler`, `python-dotenv`, `firecrawl-anydoc` e `pypdf` (dal 12/2026, ripristino dei trattini). **Rimossi** `chromadb` e `sentence-transformers`.
 Dopo modifiche alle dipendenze: `pants generate-lockfiles --resolve=bollettini` (Linux/CI).
 > Nota: `download_campania.py` usa `beautifulsoup4`, dichiarata in `3rdparty/python/bollettini-requirements.txt` e nel `BUILD` (vedi CHANGELOG).
 
@@ -105,3 +105,23 @@ Dopo modifiche alle dipendenze: `pants generate-lockfiles --resolve=bollettini` 
 1. Solo l'**ultimo bollettino per provincia** viene rigenerato; i precedenti vanno in `history/`.
 2. Le colture fuori stagione producono report statici "Nessuna informazione…" (nessuna chiamata LLM).
 3. Per prompt completi, validazione, integrazione e costi: `REPORT.md`. Modifiche recenti: `CHANGELOG.md`.
+4. **Verifica dei report (dal 12/2026)**: accanto a ogni report c'è `<report>.verifica.json`
+   (stato `verificato` | `con_avvisi` | `non_verificato` | `nessuna_informazione`). Lo legge l'API
+   e lo mostra la pagina del bollettino. `move_to_history` lo sposta insieme a `.md` e `.html`.
+   Decisione: `docs/decisioni/2026-12_verifica-report-bollettini.md`.
+5. **Test di regressione** senza LLM né rete: `python -m bollettini.verifiche.regressione` da
+   `src/python`. Vanno rilanciati dopo ogni modifica a segmentazione, prompt o controlli.
+
+## Trappole
+- **Docling perde i trattini** codificati con un glifo speciale: «30-79%» diventa «3079%» ed
+  «Emilia-Romagna» diventa «EmiliaRomagna». Li rimette `modules/conversione.py` con il testo di
+  anydoc. Non usare anydoc come convertitore: sulle pagine a più colonne mescola l'ordine del
+  testo. Non basta nemmeno pypdfium2, che recupera solo i trattini a fine riga.
+- **Le sezioni normative fuori dai blocchi coltura** («LOTTA OBBLIGATORIA CONTRO FLAVESCENZA
+  DORATA», fra REVOCA e COLTURE ARBOREE) vanno dichiarate in `CROSS_CUTTING_SECTIONS`, altrimenti
+  finiscono nel chunk precedente e non arrivano a nessun report. I controlli in `grounding.py`
+  **non** lo rilevano, perché confrontano il report col testo che il modello ha ricevuto: se
+  compare una sezione nuova di questo tipo, aggiungerla lì e scrivere un test.
+- **Le misure obbligatorie non le scrive l'LLM**: `inject_obbligatori` sostituisce la sezione
+  «Difesa obbligatoria e scadenze» col testo del bollettino. Un prompt che chieda al modello di
+  «riportarle meglio» non serve, e il testo copiato verrebbe comunque sovrascritto.

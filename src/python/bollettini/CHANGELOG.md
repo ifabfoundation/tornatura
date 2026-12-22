@@ -4,6 +4,33 @@ Registro delle modifiche per il team backend.
 
 ---
 
+## [2026-12-22] - v2.2.0: verifica dei report, obblighi copiati alla lettera, trattini
+
+### In breve, per chi legge solo questo
+- **Le misure obbligatorie** (lotta allo scafoideo, flavescenza dorata) nei report dell'Emilia-Romagna
+  sono ora **copiate alla lettera dal codice**. La sezione «LOTTA OBBLIGATORIA CONTRO FLAVESCENZA
+  DORATA», che finiva nel chunk REVOCA senza coltura, è attribuita alla VITE.
+- **Ogni report passa controlli deterministici** (`modules/grounding.py`). L'esito, insieme a quello
+  della verifica del modello (che riprova una volta se fallisce), si salva in
+  `<report>.verifica.json`.
+- **API**: la risposta di `GET /v1/bollettini/culture/{culture}/location` ha tre campi in più,
+  `generated_by_ai`, `verification` (`stato`, `generato`) e `source_url`. Nessun campo tolto.
+- **Trattini** persi da Docling rimessi con il testo di anydoc (`modules/conversione.py`).
+- **Dipendenze nuove**: `firecrawl-anydoc==0.2.5`, `pypdf==7.4.2`. Il lockfile è rigenerato.
+- **Test**: `python -m bollettini.verifiche.regressione` (11 test, senza LLM né rete).
+
+### Perché
+Revisione dell'articolo JIPM (referee 1, commento 4; referee 2, commenti 1 e 8). Decisione e
+alternative: `docs/decisioni/2026-12_verifica-report-bollettini.md`. Misure prima/dopo in
+`esperimenti/rag-colture/test/rigenerazione/`: 74 report scritti dal modello, errori gravi da 9 a 2,
+misure obbligatorie complete in 6 report della vite su 6 (prima 0).
+
+### Dopo il rilascio
+Rigenerazione completa dei report: i report vecchi non hanno `.verifica.json` e l'API li dà come
+`non_disponibile`.
+
+---
+
 ## [2026-09-25] - v2.1.0: fase fenologica di ogni coltura dai bollettini ER
 
 ### In breve, per chi legge solo questo

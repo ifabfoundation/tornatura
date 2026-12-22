@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import re
@@ -201,6 +202,37 @@ def _latest_colture_report_path(culture_id: str, region_id: str, province_name: 
     return max(candidate_paths, key=sort_key)
 
 
+def _verifica_del_report(report_path: Path) -> Dict[str, Any]:
+    """Esito dei controlli del report (file <report>.verifica.json scritto dalla pipeline).
+
+    Stati: verificato | con_avvisi | non_verificato | nessuna_informazione. I report generati
+    prima di dicembre 2026 non hanno il file: "non_disponibile". Si espone solo lo stato e
+    la data, non il dettaglio dei controlli (che resta nei file per l'analisi)."""
+    f = report_path.with_suffix(".verifica.json")
+    if not f.exists():
+        return {"stato": "non_disponibile"}
+    try:
+        esito = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        logger.warning("verifica illeggibile per %s: %s", report_path.name, e)
+        return {"stato": "non_disponibile"}
+    return {"stato": esito.get("stato", "non_disponibile"), "generato": esito.get("generato")}
+
+
+def _fonte_url(region_id: str, report_slug: str, report_date: datetime) -> Optional[str]:
+    """Pagina ufficiale dei bollettini dell'area per l'anno del report: il report rimanda
+    sempre alla fonte (ER: pagina annuale dei bollettini interprovinciali; Campania: pagina
+    dell'area, come in download_campania._get_area_page_url)."""
+    anno = report_date.year
+    if region_id == "emilia_romagna":
+        return ("https://agricoltura.regione.emilia-romagna.it/fitosanitario/difesa-sostenibile/bollettini/"
+                f"bollettini-interprovinciali-di-produzione-integrata-e-biologica-{anno}")
+    if region_id == "campania":
+        base = REGIONI["campania"].get("base_url")
+        return f"{base}/bollettini_{anno}/{report_slug.upper()}_{anno}.html" if base else None
+    return None
+
+
 def _load_colture_report(culture_id: str, lat: float, lng: float) -> Dict[str, Any]:
     location = _location_from_point(lat, lng)
     if not location:
@@ -228,6 +260,9 @@ def _load_colture_report(culture_id: str, lat: float, lng: float) -> Dict[str, A
         "last_modified": datetime.fromtimestamp(report_path.stat().st_mtime).isoformat(),
         "content": content_md,
         "location": {"lat": lat, "lng": lng},
+        "generated_by_ai": True,
+        "verification": _verifica_del_report(report_path),
+        "source_url": _fonte_url(region_id, report_slug, report_date),
     }
 
 @app.get("/v1/bollettini/culture/{culture}/location")
