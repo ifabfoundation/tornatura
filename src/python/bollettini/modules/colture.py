@@ -34,6 +34,7 @@ import markdown
 from openai import OpenAI
 from bollettini import paths
 from bollettini.modules.chunk_store import ChunkStore
+from bollettini.modules.grounding import controlla, esito_complessivo
 import logging
 from typing import List, Dict, Optional, Tuple
 
@@ -341,11 +342,11 @@ def move_to_history(file_path: Path, province_slug: str, coltura_dir: Path, logg
     shutil.move(str(file_path), str(dest_path))
     logger.info(f"  → History: {dest_path.relative_to(OUTPUT_DIR)}")
 
-    # Sposta anche il file HTML se esiste
-    html_path = file_path.with_suffix('.html')
-    if html_path.exists():
-        html_dest = dest_path.with_suffix('.html')
-        shutil.move(str(html_path), str(html_dest))
+    # Sposta anche il file HTML e l'esito della verifica, se esistono
+    for suffisso in ('.html', '.verifica.json'):
+        p = file_path.with_suffix(suffisso)
+        if p.exists():
+            shutil.move(str(p), str(dest_path.with_suffix(suffisso)))
 
     return True
 
@@ -732,6 +733,91 @@ def inject_monitoring(report: str, monit_table: str) -> str:
     sezione_clean = "\n".join(kept).strip()
     new_section = (sezione_clean + "\n\n" if sezione_clean else "") + block
     return report[:start].rstrip() + "\n\n" + new_section + "\n" + report[end:].lstrip()
+
+
+# ============= MISURE OBBLIGATORIE (verbatim) =============
+# Le misure di lotta obbligatoria sono obblighi di legge: un riassunto che le comprime o
+# ne perde un pezzo (sequenza dei trattamenti, finestre, sostanze ammesse) e' l'errore piu'
+# grave che il report possa fare (referee 2, JIPM, 12/2026). Come per le tabelle Campania,
+# NON le scrive l'LLM: il codice le copia alla lettera dalla fonte nella sezione
+# "Difesa obbligatoria e scadenze", dopo la verifica.
+_RE_OBBLIGO_TITOLO = re.compile(r"obbligator", re.I)
+
+
+def extract_obbligatori(chunks: List[Dict]) -> List[str]:
+    """Blocchi della fonte sulle misure obbligatorie, nell'ordine del bollettino.
+
+    - un chunk il cui titolo parla di obblighi (es. la sezione trasversale LOTTA
+      OBBLIGATORIA CONTRO FLAVESCENZA DORATA) vale per intero;
+    - dentro gli altri chunk si prendono le sotto-sezioni (header markdown) il cui titolo
+      parla di obblighi, fino all'header successivo che non ne parla.
+    Ritorna testi gia' ripuliti dai segnaposto immagine; lista vuota se non ce ne sono."""
+    out: List[str] = []
+    for ch in chunks:
+        titolo = ch["metadata"].get("section_title", "")
+        testo = re.sub(r"<!--\s*image\s*-->\s*", "", ch["content"]).strip()
+        if _RE_OBBLIGO_TITOLO.search(titolo):
+            out.append(testo)
+            continue
+        cur: List[str] = []
+        dentro = False
+        for ln in testo.splitlines():
+            if ln.lstrip().startswith("#"):
+                if _RE_OBBLIGO_TITOLO.search(ln):
+                    dentro = True
+                elif dentro:
+                    out.append("\n".join(cur).strip())
+                    cur, dentro = [], False
+            if dentro:
+                cur.append(ln)
+        if dentro and cur:
+            out.append("\n".join(cur).strip())
+        # paragrafi sparsi che parlano di obblighi fuori da quelle sotto-sezioni (es. la nota
+        # "2 trattamenti a meta' dose = 1 trattamento obbligatorio", che l'LLM ometteva)
+        gia = "\n".join(out)
+        for par in re.split(r"\n\s*\n", testo):
+            par = par.strip()
+            if (par and not par.startswith("#") and _RE_OBBLIGO_TITOLO.search(par)
+                    and par not in gia):
+                out.append(par)
+    visti, unici = set(), []
+    for b in out:
+        if b and b not in visti:
+            visti.add(b)
+            unici.append(b)
+    return unici
+
+
+def _abbassa_header(blocco: str) -> str:
+    """Gli header della fonte diventano di livello 4, sotto la sezione del report.
+
+    Pulizia solo tipografica, le parole restano quelle della fonte: spazi multipli della
+    conversione PDF ridotti a uno, voci di elenco "- -" (trattino del bollettino dentro
+    l'elenco markdown) ridotte a "- ", riga vuota prima di ogni header."""
+    b = re.sub(r"(?m)^\s*#{1,6}\s*", "\n#### ", blocco).strip()
+    b = re.sub(r"(?m)^(\s*)-\s*-\s*", r"\1- ", b)
+    b = re.sub(r"[ \t]{2,}", " ", b)
+    return re.sub(r"\n{3,}", "\n\n", b)
+
+
+def inject_obbligatori(report: str, blocchi: List[str]) -> str:
+    """Sostituisce il contenuto di '## Difesa obbligatoria e scadenze' con il testo della
+    fonte riportato alla lettera. Se la sezione manca, la crea prima di '## Pratiche
+    agronomiche' (o in coda)."""
+    if not blocchi:
+        return report
+    corpo = ("*Testo del bollettino riportato integralmente.*\n\n"
+             + "\n\n".join(_abbassa_header(b) for b in blocchi))
+    sezione = f"## Difesa obbligatoria e scadenze\n\n{corpo}\n"
+    m = re.search(r"(?im)^##\s+Difesa obbligatoria[^\n]*$", report)
+    if m:
+        nxt = re.search(r"(?m)^##\s+", report[m.end():])
+        end = m.end() + nxt.start() if nxt else len(report)
+        return report[:m.start()].rstrip() + "\n\n" + sezione + "\n" + report[end:].lstrip()
+    m = re.search(r"(?im)^##\s+Pratiche agronomiche", report)
+    if m:
+        return report[:m.start()].rstrip() + "\n\n" + sezione + "\n" + report[m.start():]
+    return report.rstrip() + "\n\n" + sezione
 # ==========================================================================
 
 
@@ -775,6 +861,8 @@ class ColtureQueryProcessor:
 
         # Pass di verifica/revisione anti-perdita e anti-allucinazione (vedi docs/redesign_er.md)
         self.verify = True
+        # Esito dell'ultimo report generato (verifica LLM + controlli deterministici)
+        self._ultimo_esito = None
 
     # ============= CACHE MANAGEMENT =============
 
@@ -1023,7 +1111,7 @@ class ColtureQueryProcessor:
         content = self._fix_table_spacing(content)
 
         # Pass di verifica/revisione: recupera fatti omessi e rimuove allucinazioni.
-        content = self._verify_and_revise(coltura['nome'], context, content, is_campania)
+        content, stato_verifica = self._verify_and_revise(coltura['nome'], context, content, is_campania)
 
         # Campania: la tabella di monitoraggio NON la scrive l'LLM (inventava righe). La estraggo
         # verbatim dalla fonte e la inietto qui, dopo la verifica -> sempre fedele.
@@ -1031,6 +1119,19 @@ class ColtureQueryProcessor:
             monit = extract_campania_monitoring(context)
             if monit:
                 content = inject_monitoring(content, monit)
+        blocchi = None
+        if not is_campania:
+            # Misure obbligatorie: alla lettera dalla fonte, mai riscritte dall'LLM.
+            blocchi = extract_obbligatori(chunks)
+            content = inject_obbligatori(content, blocchi)
+
+        # Controlli deterministici sul report FINALE (dopo verifica e iniezioni).
+        controlli = controlla(context, content, blocchi)
+        self._ultimo_esito = {
+            "stato": esito_complessivo(controlli, stato_verifica),
+            "verifica_llm": stato_verifica,
+            "controlli": controlli,
+        }
         return content
 
     # ============= LLM HELPERS =============
@@ -1055,27 +1156,47 @@ class ColtureQueryProcessor:
         return re.sub(r'(^#{1,6}\s+.+)\n(\|)', r'\1\n\n\2', content, flags=re.M)
 
     def _verify_and_revise(self, coltura_nome: str, context: str, report: str,
-                           is_campania: bool = False) -> str:
+                           is_campania: bool = False) -> Tuple[str, Dict]:
         """
         Rete di sicurezza: un pass indipendente confronta FONTE e REPORT, elenca i
         fatti operativi mancanti e le affermazioni non supportate, e (se ce ne sono)
         rigenera il report integrando/correggendo. 1 sola iterazione.
         Verify prompt per-regione (Campania: caccia anche i numeri inventati).
+
+        Ritorna (report, stato). stato["esito"]: "nessuna_discrepanza" | "corretto" |
+        "non_riuscita" (errore o risposta illeggibile anche al secondo tentativo) |
+        "disattivata". Prima del 12/2026 l'esito finiva solo in una riga di log e un
+        fallimento pubblicava la bozza senza segnali (referee 2, JIPM): ora lo stato si
+        salva accanto al report e l'app lo mostra.
         """
         if not self.verify:
-            return report
+            return report, {"esito": "disattivata"}
         verify_prompt = VERIFY_PROMPT_CAMPANIA if is_campania else VERIFY_PROMPT
+        stato: Dict = {"esito": "non_riuscita", "tentativi": 0}
         try:
-            crit = self._chat(
-                verify_prompt,
-                f"FONTE:\n{context}\n\nREPORT:\n{report}",
-                json_mode=True,
-            )
-            data = json.loads(crit)
+            data = None
+            for tentativo in (1, 2):           # un secondo tentativo se la risposta e' illeggibile
+                stato["tentativi"] = tentativo
+                try:
+                    crit = self._chat(
+                        verify_prompt,
+                        f"FONTE:\n{context}\n\nREPORT:\n{report}",
+                        json_mode=True,
+                    )
+                    data = json.loads(crit)
+                    break
+                except Exception as e:  # noqa: BLE001
+                    stato["errore"] = repr(e)[:300]
+            if data is None:
+                self.logger.warning(f"    [verifica] non riuscita per {coltura_nome}: {stato.get('errore')}")
+                return report, stato
+            stato.pop("errore", None)
             missing = [m for m in data.get("mancanti", []) if isinstance(m, str) and m.strip()]
             wrong = [w for w in data.get("errati", []) if isinstance(w, str) and w.strip()]
+            stato.update(mancanti=missing, errati=wrong)
             if not missing and not wrong:
-                return report
+                stato["esito"] = "nessuna_discrepanza"
+                return report, stato
 
             corrections = ""
             if missing:
@@ -1089,10 +1210,12 @@ class ColtureQueryProcessor:
             )
             revised = self._fix_table_spacing(revised)
             self.logger.info(f"    [verifica] {coltura_nome}: +{len(missing)} mancanti, -{len(wrong)} errati")
-            return revised
+            stato["esito"] = "corretto"
+            return revised, stato
         except Exception as e:
-            self.logger.warning(f"    [verifica] saltata per {coltura_nome}: {e}")
-            return report
+            self.logger.warning(f"    [verifica] non riuscita per {coltura_nome}: {e}")
+            stato.update(esito="non_riuscita", errore=repr(e)[:300])
+            return report, stato
 
     # ============= OUTPUT =============
 
@@ -1167,12 +1290,26 @@ class ColtureQueryProcessor:
         if not chunks:
             # Report statico senza chiamata LLM
             report_content = f"Nessuna informazione specifica per {coltura['nome']} in questo bollettino."
+            esito = {"stato": "nessuna_informazione"}
         else:
             # LLM Generation
+            self._ultimo_esito = None
             report_content = self._generate_report(bollettino, coltura_id, chunks)
+            esito = self._ultimo_esito or {"stato": "non_verificato"}
 
         # Salva markdown + HTML (anche se contiene "nessuna informazione")
         md_path = self._save_markdown(coltura_id, province, bollettino, report_content)
+
+        # Esito della verifica accanto al report: lo legge l'API e lo mostra l'app.
+        esito.update(
+            generato=datetime.now().isoformat(timespec="seconds"),
+            bollettino=doc_name,
+            modello=LLM_MODEL,
+        )
+        with open(md_path.with_suffix(".verifica.json"), "w", encoding="utf-8") as f:
+            json.dump(esito, f, ensure_ascii=False, indent=1)
+        if esito["stato"] not in ("verificato", "nessuna_informazione"):
+            self.logger.warning(f"    [controlli] {coltura_id}: {esito['stato']}")
 
         # Aggiorna cache
         self._mark_processed(doc_name, coltura_id, md_path.name)

@@ -28,6 +28,15 @@ type BollettinoResponse = {
     lat: number;
     lng: number;
   };
+  /** Il report e' scritto da un modello linguistico a partire dal bollettino ufficiale. */
+  generated_by_ai?: boolean;
+  /** Esito dei controlli del report (file .verifica.json della pipeline). */
+  verification?: {
+    stato: "verificato" | "con_avvisi" | "non_verificato" | "nessuna_informazione" | "non_disponibile";
+    generato?: string;
+  };
+  /** Pagina ufficiale dei bollettini da cui viene il report. */
+  source_url?: string | null;
 };
 
 type LandscapeCropInfo = {

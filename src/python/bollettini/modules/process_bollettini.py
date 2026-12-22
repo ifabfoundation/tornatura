@@ -194,6 +194,12 @@ COLTURA_HEADER_TO_ID = {
 CROSS_CUTTING_SECTIONS = {
     'DEROGHE AI DISCIPLINARI DI PRODUZIONE INTEGRATA': 'PER_VOCE',
     'REVOCA PRODOTTI FITOSANITARI': '',
+    # Misure di lotta obbligatoria (determinazione regionale): stanno fuori dal blocco
+    # VITE, fra REVOCA e COLTURE ARBOREE. Senza questa voce non erano un confine e
+    # finivano dentro il chunk REVOCA (senza coltura): nessun report vite le riceveva
+    # (omissione segnalata dal referee 2, JIPM, 12/2026). Ora sono una sezione propria,
+    # attaccata alla vite, e colture.py la riporta alla lettera nel report.
+    'LOTTA OBBLIGATORIA CONTRO FLAVESCENZA DORATA': ['VITE'],
 }
 # ==========================================
 
@@ -287,14 +293,25 @@ def _get_converter() -> DocumentConverter:
 
 
 def convert_pdf_to_markdown(pdf_path: Path) -> str | None:
-    """Converte un PDF in Markdown usando Docling (in memoria, OCR off)."""
+    """Converte un PDF in Markdown usando Docling (in memoria, OCR off), poi ripristina i
+    trattini che Docling perde ("3079%" -> "30-79%", "EmiliaRomagna" -> "Emilia-Romagna")
+    usando il testo di anydoc come riferimento (vedi modules/conversione.py)."""
     try:
         logger.info("  Conversione PDF -> Markdown...")
         result = _get_converter().convert(str(pdf_path))
-        return result.document.export_to_markdown()
+        md = result.document.export_to_markdown()
     except Exception as e:
         logger.error(f"  ✗ Errore conversione: {e}")
         return None
+    try:
+        from bollettini.modules.conversione import ripara_trattini, testo_anydoc
+        md, cambi = ripara_trattini(md, testo_anydoc(Path(pdf_path)))
+        if cambi:
+            logger.info(f"  trattini ripristinati: {sum(n for _, _, n in cambi)} "
+                        f"({', '.join(f'{a}->{b}' for a, b, _ in cambi[:6])}{'...' if len(cambi) > 6 else ''})")
+    except Exception as e:  # il ripristino e' un miglioramento, non deve mai bloccare
+        logger.warning(f"  ripristino trattini non eseguito: {e!r}")
+    return md
 # ==========================================
 
 
